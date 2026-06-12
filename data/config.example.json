@@ -1,0 +1,14 @@
+{
+  "comfyui_path": "",
+  "model_library_paths": [],
+  "cache_limit_gb": 400,
+  "copy_mode": "missing_only",
+  "hash_mode": "size_mtime_first",
+  "preserve_subfolders": true,
+  "confirm_before_delete": true,
+  "portable_mode": true,
+  "use_recycle_bin": true,
+  "allow_force_delete_without_backup": false,
+  "default_report_path": "reports",
+  "active_profile": "default"
+}

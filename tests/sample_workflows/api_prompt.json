@@ -1,0 +1,20 @@
+{
+  "4": {
+    "class_type": "CheckpointLoaderSimple",
+    "inputs": {
+      "ckpt_name": "dream_model.safetensors"
+    }
+  },
+  "9": {
+    "class_type": "LoraLoader",
+    "inputs": {
+      "lora_name": "style_lora.safetensors"
+    }
+  },
+  "20": {
+    "class_type": "SomeCustomNode",
+    "inputs": {
+      "anything": "custom/extra_model.gguf"
+    }
+  }
+}

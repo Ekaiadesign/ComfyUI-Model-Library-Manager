@@ -1,0 +1,12 @@
+{
+  "models": [
+    {
+      "filename": "example_model.safetensors",
+      "model_type": "checkpoint",
+      "url": "https://huggingface.co/owner/repo/resolve/main/example_model.safetensors",
+      "sha256": null,
+      "size_bytes": null,
+      "notes": "Copy this file to model_catalog.json and add real model URLs."
+    }
+  ]
+}

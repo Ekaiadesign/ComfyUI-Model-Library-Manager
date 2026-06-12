@@ -1,0 +1,104 @@
+{
+  "CheckpointLoaderSimple": [
+    {
+      "input": "ckpt_name",
+      "type": "checkpoint"
+    }
+  ],
+  "CheckpointLoader": [
+    {
+      "input": "ckpt_name",
+      "type": "checkpoint"
+    }
+  ],
+  "LoraLoader": [
+    {
+      "input": "lora_name",
+      "type": "lora"
+    }
+  ],
+  "LoraLoaderModelOnly": [
+    {
+      "input": "lora_name",
+      "type": "lora"
+    }
+  ],
+  "VAELoader": [
+    {
+      "input": "vae_name",
+      "type": "vae"
+    }
+  ],
+  "ControlNetLoader": [
+    {
+      "input": "control_net_name",
+      "type": "controlnet"
+    }
+  ],
+  "ControlNetLoaderAdvanced": [
+    {
+      "input": "control_net_name",
+      "type": "controlnet"
+    }
+  ],
+  "UpscaleModelLoader": [
+    {
+      "input": "model_name",
+      "type": "upscale_model"
+    }
+  ],
+  "UNETLoader": [
+    {
+      "input": "unet_name",
+      "type": "diffusion_model"
+    }
+  ],
+  "CLIPLoader": [
+    {
+      "input": "clip_name",
+      "type": "text_encoder"
+    }
+  ],
+  "DualCLIPLoader": [
+    {
+      "input": "clip_name1",
+      "type": "text_encoder"
+    },
+    {
+      "input": "clip_name2",
+      "type": "text_encoder"
+    }
+  ],
+  "TripleCLIPLoader": [
+    {
+      "input": "clip_name1",
+      "type": "text_encoder"
+    },
+    {
+      "input": "clip_name2",
+      "type": "text_encoder"
+    },
+    {
+      "input": "clip_name3",
+      "type": "text_encoder"
+    }
+  ],
+  "CLIPVisionLoader": [
+    {
+      "input": "clip_name",
+      "type": "clip_vision"
+    }
+  ],
+  "IPAdapterModelLoader": [
+    {
+      "input": "ipadapter_file",
+      "type": "ipadapter"
+    }
+  ],
+  "ADE_LoadAnimateDiffModel": [
+    {
+      "input": "model_name",
+      "type": "animatediff"
+    }
+  ]
+}

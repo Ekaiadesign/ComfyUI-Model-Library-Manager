@@ -1,0 +1,43 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Build outputs
+build/
+dist/
+*.spec
+
+# Local app state
+config.json
+data/model_catalog.json
+data/model_index.sqlite
+logs/
+reports/
+profiles/
+
+# Temporary/incomplete model operations
+*.partial
+
+# Large model files: never commit ComfyUI weights by accident
+*.safetensors
+*.ckpt
+*.pt
+*.pth
+*.bin
+*.gguf
+*.onnx
+
+# OS/editor noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
