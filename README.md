@@ -1,6 +1,6 @@
 # ComfyUI Model Library Manager
 
-Version: `0.9.0`
+Version: `0.9.1`
 
 Portable Windows desktop tool for managing heavy ComfyUI models between:
 

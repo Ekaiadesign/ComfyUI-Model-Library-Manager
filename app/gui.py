@@ -1798,7 +1798,7 @@ class MainWindow(QMainWindow):
         cancel = QPushButton("Cancel")
         delete = QPushButton("Delete from SSD cache")
         delete.setEnabled(False)
-        checkbox.stateChanged.connect(lambda state: delete.setEnabled(state == Qt.Checked))
+        checkbox.toggled.connect(delete.setEnabled)
         cancel.clicked.connect(dialog.reject)
         delete.clicked.connect(dialog.accept)
         buttons.addWidget(cancel)
