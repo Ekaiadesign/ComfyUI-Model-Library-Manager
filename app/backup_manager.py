@@ -14,13 +14,21 @@ def backup_cache_model(
     verify_hash: bool = False,
     overwrite: bool = False,
     progress=None,
+    should_cancel=None,
 ) -> Path:
     type_folder = _library_folder_for_type(model.model_type)
     destination = library_root / type_folder / model.filename
     if destination.exists() and destination.stat().st_size != model.size_bytes and not overwrite:
         stamp = datetime.now().strftime("%Y-%m-%d_%H%M")
         destination = destination.with_name(f"{destination.stem}__backup_from_comfyui_{stamp}{destination.suffix}")
-    return safe_copy_model(model.comfyui_path, destination, verify_hash=verify_hash, overwrite=overwrite, progress=progress)
+    return safe_copy_model(
+        model.comfyui_path,
+        destination,
+        verify_hash=verify_hash,
+        overwrite=overwrite,
+        progress=progress,
+        should_cancel=should_cancel,
+    )
 
 
 def _library_folder_for_type(model_type: str) -> str:

@@ -40,7 +40,7 @@ from . import __version__
 from .backup_manager import backup_cache_model
 from .cache_manager import CacheModel, cache_summary, compare_cache_with_library, scan_comfyui_cache
 from .config import AppConfig, load_config, save_config, save_profile
-from .copy_manager import safe_copy_model
+from .copy_manager import CopyCancelled, safe_copy_model
 from .delete_manager import delete_cache_model
 from .download_manager import DownloadCancelled, safe_download_model
 from .model_finder import destination_for_model, resolve_required_models
@@ -354,15 +354,26 @@ class Worker(QThread):
 class FileOperationWorker(QThread):
     progress = Signal(str, object, object)
     finished_ok = Signal(object)
+    cancelled = Signal()
     failed = Signal(str)
 
-    def __init__(self, fn: Callable[[Callable[[str, int, int], None]], Any]):
+    def __init__(self, fn: Callable[[Callable[[str, int, int], None], Callable[[], bool]], Any]):
         super().__init__()
         self.fn = fn
+        self.cancel_requested = False
+
+    def cancel(self) -> None:
+        self.cancel_requested = True
+
+    def should_cancel(self) -> bool:
+        return self.cancel_requested
 
     def run(self) -> None:
         try:
-            self.finished_ok.emit(self.fn(lambda label, done, total: self.progress.emit(label, done, total)))
+            self.finished_ok.emit(self.fn(lambda label, done, total: self.progress.emit(label, done, total), self.should_cancel))
+        except CopyCancelled:
+            log.info("File operation cancelled")
+            self.cancelled.emit()
         except Exception as exc:
             log.exception("File operation failed")
             self.failed.emit(str(exc))
@@ -502,6 +513,13 @@ class MainWindow(QMainWindow):
         self.operation_progress_label = QLabel("")
         self.operation_progress_label.setStyleSheet("color: #dbe7f6;")
         self.operation_progress_label.setVisible(False)
+        self.operation_cancel_button = QPushButton("X")
+        self.operation_cancel_button.setFixedWidth(26)
+        self.operation_cancel_button.setMinimumHeight(20)
+        self.operation_cancel_button.setVisible(False)
+        self.operation_cancel_button.setToolTip("Stop the current copy/delete operation. Partial copy files are removed.")
+        self.operation_cancel_button.setStyleSheet("QPushButton { padding: 0; min-height: 20px; }")
+        self.operation_cancel_button.clicked.connect(self._cancel_file_operation)
         self.operation_progress = QProgressBar()
         self.operation_progress.setRange(0, 100)
         self.operation_progress.setValue(0)
@@ -510,6 +528,7 @@ class MainWindow(QMainWindow):
         self.operation_progress.setVisible(False)
         self.operation_progress.setToolTip("Shows progress for copy and delete operations.")
         self.statusBar().addPermanentWidget(self.operation_progress_label)
+        self.statusBar().addPermanentWidget(self.operation_cancel_button)
         self.statusBar().addPermanentWidget(self.operation_progress)
 
     def _setup_tab(self) -> QWidget:
@@ -1214,6 +1233,7 @@ class MainWindow(QMainWindow):
         operations: list[tuple[Path, Path, str]],
         verify_hash: bool,
         report: Callable[[str, int, int], None],
+        should_cancel: Callable[[], bool],
     ) -> list[Path]:
         total_bytes = sum(source.stat().st_size for source, _destination, _label in operations if source.exists())
         progress_total = max(total_bytes, 1)
@@ -1221,13 +1241,23 @@ class MainWindow(QMainWindow):
         completed_bytes = 0
         report("Preparing copy...", 0, progress_total)
         for index, (source, destination, label) in enumerate(operations, start=1):
+            if should_cancel():
+                raise CopyCancelled("Copy cancelled by user.")
             size = source.stat().st_size
             prefix = f"Copying {index}/{len(operations)}: {label}"
 
             def copy_progress(done: int, _total: int, base=completed_bytes, source_size=size, name=prefix) -> None:
                 report(name, base + min(done, source_size), progress_total)
 
-            copied.append(safe_copy_model(source, destination, verify_hash=verify_hash, progress=copy_progress))
+            copied.append(
+                safe_copy_model(
+                    source,
+                    destination,
+                    verify_hash=verify_hash,
+                    progress=copy_progress,
+                    should_cancel=should_cancel,
+                )
+            )
             completed_bytes += size
             report(f"Copied {index}/{len(operations)}: {label}", completed_bytes, progress_total)
         return copied
@@ -1236,10 +1266,13 @@ class MainWindow(QMainWindow):
         self,
         models: list[CacheModel],
         report: Callable[[str, int, int], None],
+        should_cancel: Callable[[], bool],
     ) -> int:
         total = max(len(models), 1)
         report("Preparing delete...", 0, total)
         for index, model in enumerate(models, start=1):
+            if should_cancel():
+                raise CopyCancelled("Delete cancelled by user.")
             report(f"Deleting {index}/{len(models)}: {model.filename}", index - 1, total)
             delete_cache_model(model, self.config)
             report(f"Deleted {index}/{len(models)}: {model.filename}", index, total)
@@ -1251,6 +1284,7 @@ class MainWindow(QMainWindow):
         library: Path,
         verify_hash: bool,
         report: Callable[[str, int, int], None],
+        should_cancel: Callable[[], bool],
     ) -> list[Path]:
         total_bytes = sum(model.size_bytes for model in models)
         progress_total = max(total_bytes, 1)
@@ -1258,13 +1292,23 @@ class MainWindow(QMainWindow):
         completed_bytes = 0
         report("Preparing backup...", 0, progress_total)
         for index, model in enumerate(models, start=1):
+            if should_cancel():
+                raise CopyCancelled("Backup cancelled by user.")
             size = model.size_bytes
             prefix = f"Backing up {index}/{len(models)}: {model.filename}"
 
             def copy_progress(done: int, _total: int, base=completed_bytes, source_size=size, name=prefix) -> None:
                 report(name, base + min(done, source_size), progress_total)
 
-            copied.append(backup_cache_model(model, library, verify_hash=verify_hash, progress=copy_progress))
+            copied.append(
+                backup_cache_model(
+                    model,
+                    library,
+                    verify_hash=verify_hash,
+                    progress=copy_progress,
+                    should_cancel=should_cancel,
+                )
+            )
             completed_bytes += size
             report(f"Backed up {index}/{len(models)}: {model.filename}", completed_bytes, progress_total)
         return copied
@@ -1281,7 +1325,7 @@ class MainWindow(QMainWindow):
         operations = [(model.comfyui_path, library / model.relative_path, model.filename) for model in selected if model.comfyui_path]
         self._run_file_operation(
             "Copying to library...",
-            lambda report: self._copy_paths_with_progress(operations, self.config.hash_mode == "full_hash", report),
+            lambda report, should_cancel: self._copy_paths_with_progress(operations, self.config.hash_mode == "full_hash", report, should_cancel),
             lambda paths: self._copy_sync_done(paths, "library"),
         )
 
@@ -1297,7 +1341,7 @@ class MainWindow(QMainWindow):
         ]
         self._run_file_operation(
             "Copying to ComfyUI...",
-            lambda report: self._copy_paths_with_progress(operations, self.config.hash_mode == "full_hash", report),
+            lambda report, should_cancel: self._copy_paths_with_progress(operations, self.config.hash_mode == "full_hash", report, should_cancel),
             lambda paths: self._copy_sync_done(paths, "ComfyUI"),
         )
 
@@ -1345,7 +1389,7 @@ class MainWindow(QMainWindow):
 
         self._run_file_operation(
             "Deleting from ComfyUI...",
-            lambda report: self._delete_cache_models_with_progress(cache_models, report),
+            lambda report, should_cancel: self._delete_cache_models_with_progress(cache_models, report, should_cancel),
             lambda count: self._delete_sync_done(count),
         )
 
@@ -1386,7 +1430,7 @@ class MainWindow(QMainWindow):
         ]
         self._run_file_operation(
             "Copying workflow models...",
-            lambda report: self._copy_paths_with_progress(operations, self.config.hash_mode == "full_hash", report),
+            lambda report, should_cancel: self._copy_paths_with_progress(operations, self.config.hash_mode == "full_hash", report, should_cancel),
             lambda copied: QMessageBox.information(self, "Copied", f"Copied {len(copied)} models."),
         )
 
@@ -1571,7 +1615,7 @@ class MainWindow(QMainWindow):
 
         self._run_file_operation(
             "Backing up to library...",
-            lambda report: self._backup_cache_models_with_progress(selected, library, self.config.hash_mode == "full_hash", report),
+            lambda report, should_cancel: self._backup_cache_models_with_progress(selected, library, self.config.hash_mode == "full_hash", report, should_cancel),
             lambda paths: QMessageBox.information(self, "Backup complete", f"Backed up {len(paths)} models. Reindex the library next."),
         )
 
@@ -1584,7 +1628,7 @@ class MainWindow(QMainWindow):
 
         self._run_file_operation(
             "Deleting SSD cache models...",
-            lambda report: self._delete_cache_models_with_progress(selected, report),
+            lambda report, should_cancel: self._delete_cache_models_with_progress(selected, report, should_cancel),
             lambda count: QMessageBox.information(self, "Deleted", f"Sent/deleted {count} SSD cache models."),
         )
 
@@ -1920,15 +1964,17 @@ class MainWindow(QMainWindow):
     def _run_file_operation(
         self,
         message: str,
-        fn: Callable[[Callable[[str, int, int], None]], Any],
+        fn: Callable[[Callable[[str, int, int], None], Callable[[], bool]], Any],
         on_done: Callable[[Any], None],
     ) -> None:
         if self.worker and self.worker.isRunning():
             QMessageBox.information(self, "Busy", "An operation is already running.")
             return
-        self.statusBar().showMessage(message)
+        self.statusBar().clearMessage()
         self.operation_progress_label.setText(message)
         self.operation_progress_label.setVisible(True)
+        self.operation_cancel_button.setEnabled(True)
+        self.operation_cancel_button.setVisible(True)
         self.operation_progress.setRange(0, 100)
         self.operation_progress.setValue(0)
         self.operation_progress.setFormat("0%")
@@ -1936,8 +1982,16 @@ class MainWindow(QMainWindow):
         self.worker = FileOperationWorker(fn)
         self.worker.progress.connect(self._update_file_operation_progress)
         self.worker.finished_ok.connect(lambda result: self._file_operation_done(result, on_done))
+        self.worker.cancelled.connect(self._file_operation_cancelled)
         self.worker.failed.connect(self._worker_failed)
         self.worker.start()
+
+    def _cancel_file_operation(self) -> None:
+        if isinstance(self.worker, FileOperationWorker) and self.worker.isRunning():
+            self.worker.cancel()
+            self.operation_cancel_button.setEnabled(False)
+            self.operation_progress_label.setText("Canceling after the current safe step...")
+            self.operation_progress.setFormat("Canceling")
 
     def _update_file_operation_progress(self, label: str, done: int, total: int) -> None:
         if total > 0:
@@ -1950,16 +2004,23 @@ class MainWindow(QMainWindow):
             self.operation_progress.setRange(0, 0)
             self.operation_progress.setFormat("Working")
         self.operation_progress_label.setText(label)
-        self.statusBar().showMessage(label)
 
     def _file_operation_done(self, result: Any, on_done: Callable[[Any], None]) -> None:
         self._hide_operation_progress()
         self._worker_done(result, on_done)
 
+    def _file_operation_cancelled(self) -> None:
+        self._hide_operation_progress()
+        self.statusBar().showMessage("Operation cancelled", 3000)
+        QMessageBox.information(self, "Cancelled", "The operation was cancelled. Partial copy files were removed.")
+        self._refresh_log_view()
+
     def _hide_operation_progress(self) -> None:
         if not hasattr(self, "operation_progress"):
             return
         self.operation_progress.setVisible(False)
+        self.operation_cancel_button.setVisible(False)
+        self.operation_cancel_button.setEnabled(True)
         self.operation_progress_label.setVisible(False)
         self.operation_progress_label.setText("")
 
