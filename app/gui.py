@@ -48,7 +48,7 @@ from .model_index import ModelIndex
 from .model_inspector import inspect_model
 from .online_search import search_online_model
 from .report_manager import export_cache_report, export_workflow_report, workflow_summary
-from .sync_manager import SyncModel, compare_comfyui_and_libraries, copy_sync_models_to_comfyui, copy_sync_models_to_library, scan_models_root
+from .sync_manager import SyncModel, compare_comfyui_and_libraries, scan_models_root
 from .utils import BASE_DIR, LOGS_DIR, REPORTS_DIR, create_comfyui_model_dirs, human_size, setup_logging
 from .workflow_parser import RequiredModel, load_workflow_from_file, load_workflow_from_text, parse_required_models
 
@@ -351,6 +351,23 @@ class Worker(QThread):
             self.failed.emit(str(exc))
 
 
+class FileOperationWorker(QThread):
+    progress = Signal(str, object, object)
+    finished_ok = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, fn: Callable[[Callable[[str, int, int], None]], Any]):
+        super().__init__()
+        self.fn = fn
+
+    def run(self) -> None:
+        try:
+            self.finished_ok.emit(self.fn(lambda label, done, total: self.progress.emit(label, done, total)))
+        except Exception as exc:
+            log.exception("File operation failed")
+            self.failed.emit(str(exc))
+
+
 class NumericTableItem(QTableWidgetItem):
     def __init__(self, text: str, value: int | float = 0):
         super().__init__(text)
@@ -365,7 +382,7 @@ class NumericTableItem(QTableWidgetItem):
 
 
 class DownloadWorker(QThread):
-    progress = Signal(int, int, int)
+    progress = Signal(int, object, object)
     finished_ok = Signal(object)
     failed = Signal(str)
 
@@ -464,7 +481,7 @@ class MainWindow(QMainWindow):
         self.required_models: list[RequiredModel] = []
         self.cache_models: list[CacheModel] = []
         self.sync_models: list[SyncModel] = []
-        self.worker: Worker | None = None
+        self.worker: QThread | None = None
 
         self.setWindowTitle(f"ComfyUI Model Library Manager v{__version__}")
         self.setWindowIcon(QIcon(str(BASE_DIR / "data" / "assets" / "ekaiadesign_logo.ico")))
@@ -478,7 +495,22 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self._prepare_tab(), "Prepare Workflow")
         self.tabs.addTab(self._tools_tab(), "Tools")
         self.tabs.addTab(self._about_tab(), "About")
+        self._setup_operation_progress()
         self._refresh_log_view()
+
+    def _setup_operation_progress(self) -> None:
+        self.operation_progress_label = QLabel("")
+        self.operation_progress_label.setStyleSheet("color: #dbe7f6;")
+        self.operation_progress_label.setVisible(False)
+        self.operation_progress = QProgressBar()
+        self.operation_progress.setRange(0, 100)
+        self.operation_progress.setValue(0)
+        self.operation_progress.setTextVisible(True)
+        self.operation_progress.setFixedWidth(260)
+        self.operation_progress.setVisible(False)
+        self.operation_progress.setToolTip("Shows progress for copy and delete operations.")
+        self.statusBar().addPermanentWidget(self.operation_progress_label)
+        self.statusBar().addPermanentWidget(self.operation_progress)
 
     def _setup_tab(self) -> QWidget:
         tab = QWidget()
@@ -1177,6 +1209,66 @@ class MainWindow(QMainWindow):
         self.sync_models = models
         self._populate_sync_table()
 
+    def _copy_paths_with_progress(
+        self,
+        operations: list[tuple[Path, Path, str]],
+        verify_hash: bool,
+        report: Callable[[str, int, int], None],
+    ) -> list[Path]:
+        total_bytes = sum(source.stat().st_size for source, _destination, _label in operations if source.exists())
+        progress_total = max(total_bytes, 1)
+        copied: list[Path] = []
+        completed_bytes = 0
+        report("Preparing copy...", 0, progress_total)
+        for index, (source, destination, label) in enumerate(operations, start=1):
+            size = source.stat().st_size
+            prefix = f"Copying {index}/{len(operations)}: {label}"
+
+            def copy_progress(done: int, _total: int, base=completed_bytes, source_size=size, name=prefix) -> None:
+                report(name, base + min(done, source_size), progress_total)
+
+            copied.append(safe_copy_model(source, destination, verify_hash=verify_hash, progress=copy_progress))
+            completed_bytes += size
+            report(f"Copied {index}/{len(operations)}: {label}", completed_bytes, progress_total)
+        return copied
+
+    def _delete_cache_models_with_progress(
+        self,
+        models: list[CacheModel],
+        report: Callable[[str, int, int], None],
+    ) -> int:
+        total = max(len(models), 1)
+        report("Preparing delete...", 0, total)
+        for index, model in enumerate(models, start=1):
+            report(f"Deleting {index}/{len(models)}: {model.filename}", index - 1, total)
+            delete_cache_model(model, self.config)
+            report(f"Deleted {index}/{len(models)}: {model.filename}", index, total)
+        return len(models)
+
+    def _backup_cache_models_with_progress(
+        self,
+        models: list[CacheModel],
+        library: Path,
+        verify_hash: bool,
+        report: Callable[[str, int, int], None],
+    ) -> list[Path]:
+        total_bytes = sum(model.size_bytes for model in models)
+        progress_total = max(total_bytes, 1)
+        copied: list[Path] = []
+        completed_bytes = 0
+        report("Preparing backup...", 0, progress_total)
+        for index, model in enumerate(models, start=1):
+            size = model.size_bytes
+            prefix = f"Backing up {index}/{len(models)}: {model.filename}"
+
+            def copy_progress(done: int, _total: int, base=completed_bytes, source_size=size, name=prefix) -> None:
+                report(name, base + min(done, source_size), progress_total)
+
+            copied.append(backup_cache_model(model, library, verify_hash=verify_hash, progress=copy_progress))
+            completed_bytes += size
+            report(f"Backed up {index}/{len(models)}: {model.filename}", completed_bytes, progress_total)
+        return copied
+
     def _copy_selected_to_library(self) -> None:
         selected = [model for model in self._selected_sync_models() if model.comfyui_path]
         if not selected:
@@ -1186,8 +1278,10 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "No library", "Choose the library models folder first.")
             return
         library = self.config.library_roots[0]
-        self._run_worker(
-            lambda: copy_sync_models_to_library(selected, library, verify_hash=self.config.hash_mode == "full_hash"),
+        operations = [(model.comfyui_path, library / model.relative_path, model.filename) for model in selected if model.comfyui_path]
+        self._run_file_operation(
+            "Copying to library...",
+            lambda report: self._copy_paths_with_progress(operations, self.config.hash_mode == "full_hash", report),
             lambda paths: self._copy_sync_done(paths, "library"),
         )
 
@@ -1196,8 +1290,14 @@ class MainWindow(QMainWindow):
         if not selected:
             QMessageBox.information(self, "Copy to ComfyUI", "Select models that exist in the library.")
             return
-        self._run_worker(
-            lambda: copy_sync_models_to_comfyui(selected, self.config, verify_hash=self.config.hash_mode == "full_hash"),
+        operations = [
+            (model.library_path, self.config.comfyui_models_dir / model.relative_path, model.filename)
+            for model in selected
+            if model.library_path
+        ]
+        self._run_file_operation(
+            "Copying to ComfyUI...",
+            lambda report: self._copy_paths_with_progress(operations, self.config.hash_mode == "full_hash", report),
             lambda paths: self._copy_sync_done(paths, "ComfyUI"),
         )
 
@@ -1243,12 +1343,11 @@ class MainWindow(QMainWindow):
         if not self._confirm_delete(cache_models):
             return
 
-        def job():
-            for model in cache_models:
-                delete_cache_model(model, self.config)
-            return len(cache_models)
-
-        self._run_worker(job, lambda count: self._delete_sync_done(count))
+        self._run_file_operation(
+            "Deleting from ComfyUI...",
+            lambda report: self._delete_cache_models_with_progress(cache_models, report),
+            lambda count: self._delete_sync_done(count),
+        )
 
     def _delete_sync_done(self, count: int) -> None:
         QMessageBox.information(self, "Deleted", f"Sent/deleted {count} ComfyUI models.")
@@ -1280,14 +1379,16 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Copy missing models", "No missing models are ready to copy.")
             return
 
-        def job():
-            copied = []
-            for model in models:
-                safe_copy_model(model.library_path, model.destination_path, verify_hash=self.config.hash_mode == "full_hash")
-                copied.append(model.name)
-            return copied
-
-        self._run_worker(job, lambda copied: QMessageBox.information(self, "Copied", f"Copied {len(copied)} models."))
+        operations = [
+            (model.library_path, model.destination_path, model.name)
+            for model in models
+            if model.library_path and model.destination_path
+        ]
+        self._run_file_operation(
+            "Copying workflow models...",
+            lambda report: self._copy_paths_with_progress(operations, self.config.hash_mode == "full_hash", report),
+            lambda copied: QMessageBox.information(self, "Copied", f"Copied {len(copied)} models."),
+        )
 
     def _search_missing_models_online(self) -> None:
         models = [
@@ -1468,10 +1569,11 @@ class MainWindow(QMainWindow):
             return
         library = Path(choice)
 
-        def job():
-            return [backup_cache_model(model, library, verify_hash=self.config.hash_mode == "full_hash") for model in selected]
-
-        self._run_worker(job, lambda paths: QMessageBox.information(self, "Backup complete", f"Backed up {len(paths)} models. Reindex the library next."))
+        self._run_file_operation(
+            "Backing up to library...",
+            lambda report: self._backup_cache_models_with_progress(selected, library, self.config.hash_mode == "full_hash", report),
+            lambda paths: QMessageBox.information(self, "Backup complete", f"Backed up {len(paths)} models. Reindex the library next."),
+        )
 
     def _delete_selected_cache(self) -> None:
         selected = self._selected_cache_models()
@@ -1480,12 +1582,11 @@ class MainWindow(QMainWindow):
         if not self._confirm_delete(selected):
             return
 
-        def job():
-            for model in selected:
-                delete_cache_model(model, self.config)
-            return len(selected)
-
-        self._run_worker(job, lambda count: QMessageBox.information(self, "Deleted", f"Sent/deleted {count} SSD cache models."))
+        self._run_file_operation(
+            "Deleting SSD cache models...",
+            lambda report: self._delete_cache_models_with_progress(selected, report),
+            lambda count: QMessageBox.information(self, "Deleted", f"Sent/deleted {count} SSD cache models."),
+        )
 
     def _export_workflow_report(self) -> None:
         if not self.required_models:
@@ -1816,12 +1917,59 @@ class MainWindow(QMainWindow):
         self.worker.failed.connect(self._worker_failed)
         self.worker.start()
 
+    def _run_file_operation(
+        self,
+        message: str,
+        fn: Callable[[Callable[[str, int, int], None]], Any],
+        on_done: Callable[[Any], None],
+    ) -> None:
+        if self.worker and self.worker.isRunning():
+            QMessageBox.information(self, "Busy", "An operation is already running.")
+            return
+        self.statusBar().showMessage(message)
+        self.operation_progress_label.setText(message)
+        self.operation_progress_label.setVisible(True)
+        self.operation_progress.setRange(0, 100)
+        self.operation_progress.setValue(0)
+        self.operation_progress.setFormat("0%")
+        self.operation_progress.setVisible(True)
+        self.worker = FileOperationWorker(fn)
+        self.worker.progress.connect(self._update_file_operation_progress)
+        self.worker.finished_ok.connect(lambda result: self._file_operation_done(result, on_done))
+        self.worker.failed.connect(self._worker_failed)
+        self.worker.start()
+
+    def _update_file_operation_progress(self, label: str, done: int, total: int) -> None:
+        if total > 0:
+            percent = int(done * 100 / total)
+            percent = max(0, min(100, percent))
+            self.operation_progress.setRange(0, 100)
+            self.operation_progress.setValue(percent)
+            self.operation_progress.setFormat(f"{percent}%")
+        else:
+            self.operation_progress.setRange(0, 0)
+            self.operation_progress.setFormat("Working")
+        self.operation_progress_label.setText(label)
+        self.statusBar().showMessage(label)
+
+    def _file_operation_done(self, result: Any, on_done: Callable[[Any], None]) -> None:
+        self._hide_operation_progress()
+        self._worker_done(result, on_done)
+
+    def _hide_operation_progress(self) -> None:
+        if not hasattr(self, "operation_progress"):
+            return
+        self.operation_progress.setVisible(False)
+        self.operation_progress_label.setVisible(False)
+        self.operation_progress_label.setText("")
+
     def _worker_done(self, result: Any, on_done: Callable[[Any], None]) -> None:
         self.statusBar().showMessage("Ready", 3000)
         on_done(result)
         self._refresh_log_view()
 
     def _worker_failed(self, message: str) -> None:
+        self._hide_operation_progress()
         if isinstance(self.worker, DownloadWorker):
             for model in self.required_models:
                 if model.status == "downloading":
