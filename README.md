@@ -1,6 +1,6 @@
 # ComfyUI Model Library Manager
 
-Version: `0.9.3`
+Version: `0.10.0`
 
 Portable Windows desktop tool for managing heavy ComfyUI models between:
 
@@ -190,7 +190,26 @@ pip install -r requirements.txt
 pyinstaller --noconfirm --windowed --name ComfyUIModelLibraryManager --icon data/assets/ekaiadesign_logo.ico main.py
 ```
 
-Copy the generated executable together with the `data/` folder. The app derives all internal paths from the executable folder when frozen with PyInstaller.
+The included `Build portable EXE.bat` creates:
+
+- `dist/ComfyUIModelLibraryManager/ComfyUIModelLibraryManager.exe`
+- `dist/ComfyUIModelLibraryManager-portable.zip`
+
+Upload the portable `.zip` as a GitHub Release asset. The app derives all internal paths from the executable folder when frozen with PyInstaller.
+
+## App Updates
+
+Open `Tools` and click `Check for updates` to check GitHub Releases.
+
+The updater:
+
+- compares the current app version with the latest GitHub Release tag;
+- downloads a `.zip` release asset with progress and cancellation;
+- closes the app before replacing files;
+- preserves local `config.json`, `logs/`, `reports/`, `profiles/`, `updates/`, and `.git`;
+- reopens the app after the update script finishes.
+
+For EXE builds, publish a portable `.zip` asset in GitHub Releases. If a release only has GitHub's automatic source archive, the app will not update the EXE build from inside the app.
 
 ## License
 

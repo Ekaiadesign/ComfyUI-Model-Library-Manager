@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -49,6 +50,7 @@ from .model_inspector import inspect_model
 from .online_search import search_online_model
 from .report_manager import export_cache_report, export_workflow_report, workflow_summary
 from .sync_manager import SyncModel, compare_comfyui_and_libraries, scan_models_root
+from .updater import UpdateInfo, check_latest_release, download_update, safe_update_filename, write_update_launcher
 from .utils import BASE_DIR, LOGS_DIR, REPORTS_DIR, create_comfyui_model_dirs, human_size, setup_logging
 from .workflow_parser import RequiredModel, load_workflow_from_file, load_workflow_from_text, parse_required_models
 
@@ -912,6 +914,19 @@ class MainWindow(QMainWindow):
         reports_layout.addWidget(open_reports)
         reports_layout.addStretch(1)
 
+        updates_box = QGroupBox("Updates")
+        updates_layout = QVBoxLayout(updates_box)
+        self.update_status_label = QLabel(f"Current version: {__version__}")
+        self.update_status_label.setWordWrap(True)
+        self.update_status_label.setStyleSheet("color: #9aa8b9;")
+        check_updates = QPushButton("Check for updates")
+        check_updates.setIcon(self.style().standardIcon(QStyle.SP_BrowserReload))
+        check_updates.setToolTip("Check GitHub Releases for a newer version and install it after confirmation.")
+        check_updates.clicked.connect(self._check_for_updates)
+        updates_layout.addWidget(self.update_status_label)
+        updates_layout.addWidget(check_updates)
+        updates_layout.addStretch(1)
+
         settings_box = QGroupBox("Settings / Advanced")
         form = QFormLayout(settings_box)
         self.cache_limit = QSpinBox()
@@ -947,6 +962,7 @@ class MainWindow(QMainWindow):
         form.addRow(save, profile)
 
         top_row.addWidget(reports_box, 1)
+        top_row.addWidget(updates_box, 1)
         top_row.addWidget(settings_box, 2)
         layout.addLayout(top_row)
 
@@ -1097,6 +1113,95 @@ class MainWindow(QMainWindow):
             self._save_from_setup()
             path = save_profile(name.strip(), self.config)
             QMessageBox.information(self, "Profile saved", f"Saved profile:\n{path}")
+
+    def _check_for_updates(self) -> None:
+        if self.worker and self.worker.isRunning():
+            QMessageBox.information(self, "Busy", "An operation is already running.")
+            return
+        self.update_status_label.setText(f"Current version: {__version__}\nChecking GitHub Releases...")
+        self.statusBar().showMessage("Checking for updates...")
+        self.worker = Worker(lambda: check_latest_release(__version__))
+        self.worker.finished_ok.connect(self._update_check_done)
+        self.worker.failed.connect(self._worker_failed)
+        self.worker.start()
+
+    def _update_check_done(self, info: UpdateInfo) -> None:
+        self.statusBar().showMessage("Ready", 3000)
+        self._refresh_log_view()
+        latest_text = info.latest_version.lstrip("vV")
+        self.update_status_label.setText(f"Current version: {__version__}\nLatest version: {latest_text}")
+        if not info.is_newer:
+            QMessageBox.information(self, "Updates", "You are already using the latest version.")
+            return
+        if not info.download_url:
+            QMessageBox.warning(
+                self,
+                "Update unavailable",
+                f"A newer version exists ({info.latest_version}), but no downloadable update archive was found.",
+            )
+            return
+        if getattr(sys, "frozen", False) and info.is_source_archive:
+            QMessageBox.warning(
+                self,
+                "Portable update unavailable",
+                (
+                    f"A newer version exists ({info.latest_version}), but the GitHub release does not include "
+                    "a portable .zip asset. Upload a portable release zip to GitHub Releases before updating "
+                    "the EXE build from inside the app."
+                ),
+            )
+            return
+
+        size_text = human_size(info.asset_size) if info.asset_size else "unknown size"
+        answer = QMessageBox.question(
+            self,
+            "Update available",
+            (
+                f"Version {info.latest_version} is available.\n\n"
+                f"Release: {info.release_name}\n"
+                f"Download: {info.asset_name} ({size_text})\n\n"
+                "Download this update now?"
+            ),
+        )
+        if answer != QMessageBox.Yes:
+            return
+        self._download_update(info)
+
+    def _download_update(self, info: UpdateInfo) -> None:
+        updates_dir = BASE_DIR / "updates"
+        destination = updates_dir / safe_update_filename(info.asset_name)
+        self._run_file_operation(
+            "Downloading update...",
+            lambda report, should_cancel: download_update(
+                info,
+                destination,
+                progress=lambda done, total: report(f"Downloading update: {info.asset_name}", done, total),
+                should_cancel=should_cancel,
+            ),
+            lambda update_zip: self._update_download_done(update_zip, info),
+        )
+
+    def _update_download_done(self, update_zip: Path, info: UpdateInfo) -> None:
+        launcher = write_update_launcher(update_zip, BASE_DIR, os.getpid())
+        answer = QMessageBox.question(
+            self,
+            "Install update",
+            (
+                f"Version {info.latest_version} has been downloaded.\n\n"
+                "The app will close, apply the update, and reopen automatically.\n\n"
+                "Install now?"
+            ),
+        )
+        if answer != QMessageBox.Yes:
+            QMessageBox.information(self, "Update downloaded", f"The update was downloaded here:\n{update_zip}")
+            return
+        popen_kwargs = {"cwd": str(BASE_DIR)}
+        if sys.platform.startswith("win"):
+            popen_kwargs["creationflags"] = subprocess.CREATE_NEW_CONSOLE
+        subprocess.Popen(["cmd", "/c", str(launcher)], **popen_kwargs)
+        app = QApplication.instance()
+        if app:
+            app.quit()
 
     def _test_paths(self) -> None:
         self._save_from_setup()
@@ -2012,7 +2117,7 @@ class MainWindow(QMainWindow):
     def _file_operation_cancelled(self) -> None:
         self._hide_operation_progress()
         self.statusBar().showMessage("Operation cancelled", 3000)
-        QMessageBox.information(self, "Cancelled", "The operation was cancelled. Partial copy files were removed.")
+        QMessageBox.information(self, "Cancelled", "The operation was cancelled. Partial files were removed.")
         self._refresh_log_view()
 
     def _hide_operation_progress(self) -> None:

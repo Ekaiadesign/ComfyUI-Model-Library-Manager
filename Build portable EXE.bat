@@ -35,11 +35,20 @@ if not %ERRORLEVEL%==0 goto error
 ".venv\Scripts\python.exe" -m PyInstaller --noconfirm --windowed --name ComfyUIModelLibraryManager --icon "data\assets\ekaiadesign_logo.ico" main.py
 if not %ERRORLEVEL%==0 goto error
 
+xcopy "data" "dist\ComfyUIModelLibraryManager\data\" /E /I /Y >nul
+if not %ERRORLEVEL%==0 goto error
+
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Compress-Archive -Path 'dist\ComfyUIModelLibraryManager\*' -DestinationPath 'dist\ComfyUIModelLibraryManager-portable.zip' -Force"
+if not %ERRORLEVEL%==0 goto error
+
 echo.
 echo EXE created at:
 echo   %~dp0dist\ComfyUIModelLibraryManager\ComfyUIModelLibraryManager.exe
 echo.
-echo Copy the data folder next to the EXE if you move it to another location.
+echo Portable update ZIP created at:
+echo   %~dp0dist\ComfyUIModelLibraryManager-portable.zip
+echo.
+echo Upload the ZIP as a GitHub Release asset so Tools can update the app.
 pause
 exit /b 0
 
